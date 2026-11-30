@@ -1,9 +1,6 @@
 #pragma once
 #include <gmpxx.h>
 #include <vector>
-#include <stdexcept>
-#include <optional>
-
 
 namespace modarith
 {

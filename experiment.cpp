@@ -1,7 +1,6 @@
 #include <iostream>
 #include <fstream>
 #include <cmath>
-#include <map>
 #include <vector>
 #include <gmpxx.h>
 
@@ -14,9 +13,7 @@ int main()
     rng.seed(42);
 
     std::ofstream summary("summary.csv");
-    std::ofstream hist_csv("rounds.csv");
-    summary  << "k,trial,q,p_theor,N,P_actual,P_obs,R_avg\n";
-    hist_csv << "k,trial,R,N_R\n";
+    summary << "k,trial,q,p_theor,p_exp\n";
 
     const double PTarget = 0.95;
     const int    M       = 1000;
@@ -38,35 +35,21 @@ int main()
             for (auto& d : qd)
                 p_theor *= (1.0 - 1.0 / d.get_d());
 
-            int N = (int)std::ceil(std::log(1.0 - PTarget) / std::log(1.0 - p_theor));
-            double P_actual = 1.0 - std::pow(1.0 - p_theor, N);
 
             std::vector<int> rounds;
-            double P_obs = runners::run_find_element_with_order(
-                q, qd, m, rng, PTarget, M, rounds, 50);
+            double p_exp = runners::run_find_element_with_order(
+                q, qd, m, rng, PTarget, M, rounds);
 
-            double R_avg = 0;
-            for (int r : rounds) R_avg += r;
-            if (!rounds.empty()) R_avg /= (double)rounds.size();
 
             summary << k << "," << t << "," << q << ","
-                    << p_theor << "," << N << ","
-                    << P_actual << "," << P_obs << "," << R_avg << "\n";
+                    << p_theor << "," << p_exp << "\n";
 
-            std::map<int,int> h;
-            for (int r : rounds) h[r]++;
-            for (auto& [Rv, cnt] : h)
-                hist_csv << k << "," << t << "," << Rv << "," << cnt << "\n";
 
             std::cout << "  trial " << t
                       << ": q = " << q
-                      << ", p = " << p_theor
-                      << ", N = " << N
-                      << ", P_obs = " << P_obs
-                      << ", R_avg = " << R_avg << "\n";
+                      << ", p = " << p_theor << "\n";
         }
     }
 
-    std::cout << "written summary.csv, rounds.csv\n";
     return 0;
 }

@@ -22,7 +22,7 @@ int count_N(const mpz_class& q, const std::vector<mpz_class>& qd, double PTarget
 }
 
 double run_find_element_with_order(const mpz_class& q, const std::vector<mpz_class>& qd, const mpz_class& m,
-                                   gmp_randclass& rng, double PTarget, int l, std::vector<int>& rounds_out, int maxRounds)
+                                   gmp_randclass& rng, double PTarget, int l, std::vector<int>& rounds_out)
 {
     if (l <= 0)
         throw std::invalid_argument("l must be > 0");
@@ -35,21 +35,22 @@ double run_find_element_with_order(const mpz_class& q, const std::vector<mpz_cla
     if (!util::solovay_strassen(m, 40, rng))
         throw std::invalid_argument("m must be prime");
     
-    const int N_target = count_N(q, qd, PTarget);
-    const int N_max    = (maxRounds == 0) ? N_target : maxRounds;
+    const int N = count_N(q, qd, PTarget);
 
     int correct = 0;
     rounds_out.clear();
     rounds_out.reserve(l);
     for (std::size_t i = 0; i < l; ++i)
     {
-        auto res = modarith::find_element_with_order(q, qd, m, rng, N_max);
+        auto res = modarith::find_element_with_order(q, qd, m, rng, N);
         if (res.x == mpz_class(-1))
             continue;
+        ++correct;
         rounds_out.emplace_back(res.round);
-        if (res.round <= N_target)
-            ++correct;
     }
-    return static_cast<double>(correct) / l;
+
+    const double P_obs = static_cast<double>(correct) / l;
+    const double p_exp = 1.0 - std::pow(1.0 - P_obs, 1.0 / N);
+    return p_exp;
 }
 }
