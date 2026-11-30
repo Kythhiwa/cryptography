@@ -1067,4 +1067,761 @@ const std::vector<mpz_class>& qd, const mpz_class& m) {
 \section*{ПРИЛОЖЕНИЕ Г. Исходный код разработанной программы}
 \addcontentsline{toc}{section}{ПРИЛОЖЕНИЕ Г. Исходный код разработанной программы}
 
+\noindent  Файл main.cpp
+
+\begin{lstlisting}[language=C++,basicstyle=\ttfamily\fontsize{11pt}{13.2pt}\selectfont]
+#include <iostream>
+#include <gmpxx.h>
+#include <stdexcept>
+
+#include "order_finder.hpp"
+#include "mod_arith.hpp"
+#include "solovay_strassen.hpp"
+
+
+int main(int argc, char** argv)
+{
+    if (argc < 4) {
+        std::cerr << "usage: " << argv[0] << " <m> <q> <p1> [p2 ...]\n";
+        return 1;
+    }
+
+    mpz_class m(argv[1]);
+    mpz_class q(argv[2]);
+
+    std::vector<mpz_class> qd;
+    for (int i = 3; i < argc; ++i)
+        qd.emplace_back(argv[i]);
+
+    gmp_randclass rng(gmp_randinit_mt);
+    rng.seed(42);
+
+    try {
+        if (m <= 1)
+            throw std::invalid_argument("m must be > 1");
+        if (q <= 0)
+            throw std::invalid_argument("q must be positive");
+
+
+        if (!util::solovay_strassen(m, 40, rng))
+            throw std::invalid_argument("m must be prime");
+
+        if (gcd(q, m - 1) != q)
+            throw std::invalid_argument("q must divide m-1");
+
+        auto res = modarith::find_element_with_order(q, qd, m, rng, 200);
+
+        if (res.x == mpz_class(-1))
+            std::cout << "not found in 200 rounds\n";
+        else
+            std::cout << "x = " << res.x
+                      << "  (round " << res.round << ")\n";
+    } catch (const std::exception& e) {
+        std::cerr << "error: " << e.what() << "\n";
+        return 1;
+    }
+    return 0;
+}
+\end{lstlisting}
+
+
+\noindent Файл experiment.cpp
+
+\begin{lstlisting}[language=C++,basicstyle=\ttfamily\fontsize{11pt}{13.2pt}\selectfont]
+#include <iostream>
+#include <fstream>
+#include <cmath>
+#include <vector>
+#include <gmpxx.h>
+
+#include "generate.hpp"
+#include "runners.hpp"
+
+int main()
+{
+    gmp_randclass rng(gmp_randinit_mt);
+    rng.seed(42);
+
+    std::ofstream summary("summary.csv");
+    summary << "k,trial,q,p_theor,p_exp\n";
+
+    const double PTarget = 0.95;
+    const int    M       = 1000;
+    const int    bits    = 64;
+    const int    TRIALS  = 5;
+    const int    K_MAX   = 8;
+
+    for (int k = 1; k <= K_MAX; ++k) {
+        std::cout << "k = " << k << ":\n";
+
+        for (int t = 0; t < TRIALS; ++t) {
+            std::vector<mpz_class> qd;
+            mpz_class q = generate::q_from_small_primes(k, rng, qd);
+
+            mpz_class R;
+            mpz_class m = generate::m_for_q(q, bits, rng, R);
+
+            double p_theor = 1.0;
+            for (auto& d : qd)
+                p_theor *= (1.0 - 1.0 / d.get_d());
+
+
+            std::vector<int> rounds;
+            double p_exp = runners::run_find_element_with_order(
+                q, qd, m, rng, PTarget, M, rounds);
+
+
+            summary << k << "," << t << "," << q << ","
+                    << p_theor << "," << p_exp << "\n";
+
+
+            std::cout << "  trial " << t
+                      << ": q = " << q
+                      << ", p = " << p_theor << "\n";
+        }
+    }
+
+    return 0;
+}
+\end{lstlisting}
+
+
+\noindent  Файл generate.hpp
+
+\begin{lstlisting}[language=C++,basicstyle=\ttfamily\fontsize{11pt}{13.2pt}\selectfont]
+#pragma once
+
+#include <vector>
+#include <gmpxx.h>
+
+#include "utils.hpp"
+
+namespace generate
+{
+
+mpz_class prime(int bits, gmp_randclass& rng);
+
+mpz_class q_from_small_primes(int k, gmp_randclass& rng,
+                              std::vector<mpz_class>& qd_out);
+
+mpz_class m_for_q(const mpz_class& q, int bits, gmp_randclass& rng,
+                  mpz_class& R_out);
+
+}
+\end{lstlisting}
+
+\noindent Файл generate.cpp
+
+\begin{lstlisting}[language=C++,basicstyle=\ttfamily\fontsize{11pt}{13.2pt}\selectfont]
+#include "generate.hpp"
+#include "solovay_strassen.hpp"
+
+#include <stdexcept>
+#include <utility>
+
+namespace generate
+{
+
+namespace
+{
+
+const std::vector<mpz_class> SMALL_PRIMES = {
+    mpz_class(3),  mpz_class(5),  mpz_class(7),  mpz_class(11),
+    mpz_class(13), mpz_class(17), mpz_class(19), mpz_class(23),
+    mpz_class(29), mpz_class(31), mpz_class(37), mpz_class(41)
+};
+
+}
+
+mpz_class prime(int bits, gmp_randclass& rng)
+{
+    while (true)
+    {
+        mpz_class p = rng.get_z_bits(bits);
+        p |= (mpz_class(1) << (bits - 1));
+        p |= 1;
+        if (util::solovay_strassen(p, 40, rng))
+            return p;
+    }
+}
+
+mpz_class q_from_small_primes(int k, gmp_randclass& rng,
+                              std::vector<mpz_class>& qd_out)
+{
+    const std::size_t n = SMALL_PRIMES.size();
+    if (k < 1 || k > n)
+        throw std::invalid_argument("k out of range");
+
+    std::vector<std::size_t> idx(n);
+    for (std::size_t i = 0; i < n; ++i)
+        idx[i] = i;
+
+    // n >= 1
+    for (std::size_t i = n - 1; i > 0; --i) 
+    {
+        const std::size_t j = static_cast<std::size_t>(
+            mpz_class(rng.get_z_range(i + 1)).get_ui());
+        std::swap(idx[i], idx[j]);
+    }
+
+    mpz_class q = 1;
+    qd_out.clear();
+    qd_out.reserve(k);
+    for (std::size_t i = 0; i < k; ++i)
+    {
+        q *= SMALL_PRIMES[idx[i]];
+        qd_out.emplace_back(SMALL_PRIMES[idx[i]]);
+    }
+    return q;
+}
+
+mpz_class m_for_q(const mpz_class& q, int bits, gmp_randclass& rng,
+                  mpz_class& R_out)
+{
+    const int q_bits = utils::bit_length(q);
+    const int R_bits = std::max(bits - 1 - q_bits, 8);
+
+    while (true)
+    {
+        mpz_class R = prime(R_bits, rng);
+        mpz_class m = 2 * q * R + 1;
+        if (utils::bit_length(m) != bits)
+            continue;
+        if (util::solovay_strassen(m, 40, rng))
+        {
+            R_out = R;
+            return m;
+        }
+    }
+}
+
+}
+\end{lstlisting}
+
+\noindent Файл jacobi.hpp
+
+\begin{lstlisting}[language=C++,basicstyle=\ttfamily\fontsize{11pt}{13.2pt}\selectfont]
+#pragma once
+#include <gmpxx.h>
+
+namespace util
+{
+
+mpz_class jacobi(const mpz_class& a, const mpz_class& n);
+
+}
+\end{lstlisting}
+
+\noindent Файл jacobi.cpp
+
+\begin{lstlisting}[language=C++,basicstyle=\ttfamily\fontsize{11pt}{13.2pt}\selectfont]
+#include "jacobi.hpp"
+#include "mod_arith.hpp"
+
+namespace util
+{
+
+using namespace modarith;
+
+mpz_class jacobi(const mpz_class& a, const mpz_class& n)
+{
+    if ((n & 1) == 0 || n <= 0)
+        throw std::invalid_argument("n must be an odd number greater than 1\n");
+
+    if (n == 1)
+        return 1;
+
+    mpz_class a_p = a;
+    mpz_class n_p = n;
+    int sign = 1;
+
+    if (a_p < 0)
+    {
+        a_p = -a_p;
+        if ((n_p & 3) == 3)
+            sign = -sign;
+    }
+
+    mod_shift(a_p, n_p);
+
+    while (a_p != 0)
+    {
+        if (a_p == 1)
+            return sign;
+
+        while ((a_p & 1) == 0)
+        {
+            a_p >>= 1;
+            mpz_class n8 = n_p & 7;
+            if (n8 == 3 || n8 == 5)
+                sign = -sign;
+        }
+
+        if (a_p == 1)
+            return sign;
+
+        mpz_class n4 = n_p & 3;
+        mpz_class a4 = a_p & 3;
+        if (n4 == 3 && a4 == 3)
+            sign = -sign;
+
+        std::swap(a_p, n_p);
+        mod_shift(a_p, n_p);
+    }
+    return 0;
+}
+
+}
+\end{lstlisting}
+
+
+\noindent Файл  mod\_arith.hpp
+
+\begin{lstlisting}[language=C++,basicstyle=\ttfamily\fontsize{11pt}{13.2pt}\selectfont]
+#pragma once
+#include <gmpxx.h>
+
+#include "utils.hpp"
+
+namespace modarith
+{
+
+mpz_class gcd(const mpz_class& a, const mpz_class& b);
+
+mpz_class pow_mod(const mpz_class& a, const mpz_class& b, const mpz_class& m);
+
+mpz_class mul_mod(const mpz_class& a, const mpz_class& b, const mpz_class& m);
+
+void mod_shift(mpz_class& a, const mpz_class& n);
+}
+\end{lstlisting}
+
+
+\noindent Файл  mod\_arith.cpp
+
+\begin{lstlisting}[language=C++,basicstyle=\ttfamily\fontsize{11pt}{13.2pt}\selectfont]
+#include "mod_arith.hpp"
+
+namespace modarith
+{
+
+mpz_class gcd(const mpz_class& a, const mpz_class& b)
+{
+    if (a == 0)
+        return abs(b);
+    if (b == 0)
+        return abs(a);
+
+    mpz_class divisible = abs(a);
+    mpz_class divider = abs(b);
+    std::size_t shift = 0;
+
+    while ((divisible & 1) == 0 && (divider & 1) == 0)
+    {
+        divisible >>= 1;
+        divider >>= 1;
+        ++shift;
+    }
+
+    while ((divisible & 1) == 0)
+        divisible >>= 1;
+
+    do
+    {
+        while ((divider & 1) == 0)
+            divider >>= 1;
+        if (divisible > divider)
+            std::swap(divider, divisible);
+        divider -= divisible;
+    }
+    while (divider > 0);
+
+    return divisible << shift;
+}
+
+mpz_class pow_mod(const mpz_class& a, const mpz_class& b, const mpz_class& m)
+{
+    if (m == 1)
+        return mpz_class(0);
+
+    if (b == 0)
+        return mpz_class(1);
+
+    const int len = utils::bit_length(b);
+    if (len == 1)
+        return mul_mod(a, mpz_class(1), m);
+
+    mpz_class mask = mpz_class(1) << (len - 2);
+    mpz_class res = a;
+
+    for (; mask > 0; mask >>= 1)
+    {
+        res = mul_mod(res, res, m);
+        if ((b & mask) != 0)
+            res = mul_mod(res, a, m);
+    }
+    return res;
+}
+
+mpz_class mul_mod(const mpz_class& a, const mpz_class& b, const mpz_class& m)
+{
+    if (b == 0 || a == 0)
+        return mpz_class(0);
+
+    mpz_class a_p = a;
+    if (a_p < 0)
+    {
+        mpz_class k = -a_p;
+        mod_shift(k, m);
+        a_p = (k == 0) ? mpz_class(0) : (m - k);
+    }
+    else
+        mod_shift(a_p, m);
+
+    mpz_class b_p;
+    const mpz_class* b_ptr = &b;
+    if (b < 0)
+    {
+        mpz_class k = -b;
+        mod_shift(k, m);
+        b_p = (k == 0) ? mpz_class(0) : (m - k);
+        if (b_p == 0)
+            return mpz_class(0);
+        b_ptr = &b_p;
+    }
+    const mpz_class& bb = *b_ptr;
+
+    mpz_class res = 0;
+    mpz_class mask = mpz_class(1) << (utils::bit_length(bb) - 1);
+
+    for (; mask > 0; mask >>= 1)
+    {
+        res += res;
+        if (res >= m)
+            res -= m;
+        if ((bb & mask) != 0)
+        {
+            res += a_p;
+            if (res >= m)
+                res -= m;
+        }
+    }
+    return res;
+}
+
+void mod_shift(mpz_class& a, const mpz_class& n)
+{
+    mpz_class temp;
+    while (a >= n)
+    {
+        temp = n;
+        while((temp << 1) <= a)
+            temp <<= 1;
+        a -= temp;
+    }
+}
+
+}
+\end{lstlisting}
+
+\noindent Файл  order\_finder.hpp
+
+\begin{lstlisting}[language=C++,basicstyle=\ttfamily\fontsize{11pt}{13.2pt}\selectfont]
+#pragma once
+#include <gmpxx.h>
+#include <vector>
+
+namespace modarith
+{
+
+struct OrderResult
+{
+    mpz_class x;
+    int round = -1;
+};
+
+OrderResult find_element_with_order(
+    const mpz_class& q, const std::vector<mpz_class>& qd, const mpz_class& m,
+    gmp_randclass& rng, int k = 64);
+
+}
+\end{lstlisting}
+
+\noindent Файл  order\_finder.cpp
+
+\begin{lstlisting}[language=C++,basicstyle=\ttfamily\fontsize{11pt}{13.2pt}\selectfont]
+#include <ctime>
+#include <stdexcept>
+#include <gmpxx.h>
+
+#include "order_finder.hpp"
+#include "solovay_strassen.hpp"
+#include "mod_arith.hpp"
+
+namespace modarith
+{
+
+namespace
+{
+void check_qd(const mpz_class& q, const std::vector<mpz_class>& qd,
+              gmp_randclass& rng)
+{
+    mpz_class qd_product = 1;
+    for (const auto& d : qd)
+    {
+        if (!util::solovay_strassen(d, 40, rng))
+            throw std::invalid_argument("qd element must be prime");
+        if (gcd(q, d) != d)
+            throw std::invalid_argument("qd element is not a divisor of q");
+        qd_product *= d;
+    }
+    if (qd_product != q)
+        throw std::invalid_argument("qd must be exactly the prime divisors of q");
+}
+}
+
+OrderResult find_element_with_order(
+    const mpz_class& q, const std::vector<mpz_class>& qd, const mpz_class& m,
+    gmp_randclass& rng, int k)
+{
+    OrderResult res;
+
+    if (m <= 1)
+        throw std::invalid_argument("m must be > 1");
+    if (q <= 0)
+        throw std::invalid_argument("q must be positive");
+    if (gcd(q, m - 1) != q)
+        throw std::invalid_argument("q must divide m-1");
+    if (!util::solovay_strassen(m, 40, rng))
+        throw std::invalid_argument("m must be prime");
+
+    check_qd(q, qd, rng);
+
+    if (q == 1)
+    {
+        res.x = 1;
+        res.round = 0;
+        return res;
+    }
+
+    const mpz_class c = mul_mod(m - 1, pow_mod(q, m - 2, m), m);
+
+    std::vector<mpz_class> exponents(qd.size());
+    for (std::size_t i = 0; i < qd.size(); ++i)
+        exponents[i] = mul_mod(q, pow_mod(qd[i], m - 2, m), m);
+
+    for (std::size_t i = 1; i <= k; ++i)
+    {
+        mpz_class a = rng.get_z_range(m - 1) + 1;
+
+        a = pow_mod(a, c, m);
+        if (a == 1)
+            continue;
+
+        bool ok = std::none_of(exponents.begin(), exponents.end(), 
+                [&] (const mpz_class& e) { return pow_mod(a, e, m) == 1; });
+
+        if (!ok)
+            continue;
+
+        res.x = a;
+        res.round = i;
+        return res;
+    }
+
+    res.x = mpz_class(-1);
+    res.round = -1;
+    return res;
+}
+
+}
+\end{lstlisting}
+
+
+
+\noindent Файл  runners.hpp
+
+\begin{lstlisting}[language=C++,basicstyle=\ttfamily\fontsize{11pt}{13.2pt}\selectfont]
+#pragma once
+
+#include <gmpxx.h>
+#include <vector>
+#include <stdexcept>
+
+namespace runners {
+
+double run_find_element_with_order(
+    const mpz_class& q,
+    const std::vector<mpz_class>& qd,
+    const mpz_class& m,
+    gmp_randclass& rng,
+    const double PTarget,
+    const int l,
+    std::vector<int>& rounds_out);
+
+int count_N(const mpz_class& q, const std::vector<mpz_class>& qd, double PTarget);
+}
+\end{lstlisting}
+
+
+\noindent Файл  runners.cpp
+
+\begin{lstlisting}[language=C++,basicstyle=\ttfamily\fontsize{11pt}{13.2pt}\selectfont]
+#include <cmath>
+
+#include "runners.hpp"
+#include "order_finder.hpp"
+#include "solovay_strassen.hpp"
+
+
+namespace runners
+{
+
+int count_N(const mpz_class& q, const std::vector<mpz_class>& qd, double PTarget)
+{
+    if (q <= 1)
+        return 1;
+    double p = 1.0;
+    for (const auto& d : qd)
+    {
+        double pd = d.get_d();
+        p *= (1.0 - 1.0 / pd);
+    }
+    return static_cast<int>(std::ceil(std::log(1.0 - PTarget) / std::log(1.0 - p)));
+}
+
+double run_find_element_with_order(const mpz_class& q, const std::vector<mpz_class>& qd, const mpz_class& m,
+                                   gmp_randclass& rng, double PTarget, int l, std::vector<int>& rounds_out)
+{
+    if (l <= 0)
+        throw std::invalid_argument("l must be > 0");
+    if (m <= 1)
+        throw std::invalid_argument("m must be > 1");
+    if (q <= 0)
+        throw std::invalid_argument("q must be positive");
+    if (gcd(q, m - 1) != q)
+        throw std::invalid_argument("q must divide m-1");
+    if (!util::solovay_strassen(m, 40, rng))
+        throw std::invalid_argument("m must be prime");
+    
+    const int N = count_N(q, qd, PTarget);
+
+    int correct = 0;
+    rounds_out.clear();
+    rounds_out.reserve(l);
+    for (std::size_t i = 0; i < l; ++i)
+    {
+        auto res = modarith::find_element_with_order(q, qd, m, rng, N);
+        if (res.x == mpz_class(-1))
+            continue;
+        ++correct;
+        rounds_out.emplace_back(res.round);
+    }
+
+    const double P_obs = static_cast<double>(correct) / l;
+    const double p_exp = 1.0 - std::pow(1.0 - P_obs, 1.0 / N);
+    return p_exp;
+}
+}
+\end{lstlisting}
+
+\noindent Файл  solovay\_strassen.hpp
+
+\begin{lstlisting}[language=C++,basicstyle=\ttfamily\fontsize{11pt}{13.2pt}\selectfont]
+#pragma once
+#include <gmpxx.h>
+
+namespace util
+{
+
+bool solovay_strassen(const mpz_class& m, int k, gmp_randclass& rng);
+
+}
+\end{lstlisting}
+
+\noindent Файл  solovay\_strassen.cpp
+
+\begin{lstlisting}[language=C++,basicstyle=\ttfamily\fontsize{11pt}{13.2pt}\selectfont]
+#include "solovay_strassen.hpp"
+#include "mod_arith.hpp"
+#include "jacobi.hpp"
+
+namespace util
+{
+
+using namespace modarith;
+
+bool solovay_strassen(const mpz_class& m, int k, gmp_randclass& rng)
+{
+    if (m < 2)
+        return false;
+    if (m == 2 || m == 3)
+        return true;
+    if ((m & 1) == 0)
+        return false;
+
+    for (std::size_t i = 0; i < k; ++i)
+    {
+        mpz_class a = rng.get_z_range(m - 3) + 2;
+
+        if (gcd(a, m) != 1)
+            return false;
+
+        mpz_class x = pow_mod(a, (m-1) >> 1, m);
+        mpz_class j = jacobi(a, m);
+
+        if (j == -1)
+            j = m - 1;
+
+        if (x != j)
+            return false;
+    }
+    return true;
+}
+
+}
+\end{lstlisting}
+
+\noindent Файл utils.hpp  
+
+\begin{lstlisting}[language=C++,basicstyle=\ttfamily\fontsize{11pt}{13.2pt}\selectfont]
+#pragma once
+#include <gmpxx.h>
+
+namespace utils
+{
+
+int bit_length(const mpz_class& t);
+
+}
+\end{lstlisting}
+
+\noindent Файл  utils.cpp
+
+\begin{lstlisting}[language=C++,basicstyle=\ttfamily\fontsize{11pt}{13.2pt}\selectfont]
+#include "utils.hpp"
+
+
+namespace utils 
+{
+
+
+int bit_length(const mpz_class& t)
+{
+    mpz_class x = t;
+    int n = 0;
+    while (x > 0)
+    {
+        x >>= 1;
+        ++n;
+    }
+    return n;
+}
+
+
+}
+\end{lstlisting}
+
+
+
 \end{document}
